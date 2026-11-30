@@ -109,7 +109,7 @@ body{font-family:'Inter',-apple-system,Roboto,Arial,sans-serif;background:#090a0
 <body>
 <div id="toast" class="hidden px-4 py-3 rounded-xl text-sm font-medium border"></div>
 
-<div class="max-w-md mx-auto px-4 pt-4">
+<div class="max-w-md lg:max-w-5xl mx-auto px-4 lg:px-8 pt-4 lg:pt-8 pb-28">
 
   <!-- Header -->
   <header class="flex items-center justify-between mb-4">
@@ -135,8 +135,10 @@ body{font-family:'Inter',-apple-system,Roboto,Arial,sans-serif;background:#090a0
     <a href="/settings.html" class="block mt-1.5 font-semibold text-amber-400 underline">Ale nan Paramèt</a>
   </div>
 
+  <div class="lg:grid lg:grid-cols-12 lg:gap-8 lg:items-start">
+  <div class="lg:col-span-5 lg:sticky lg:top-6">
   <!-- Balans -->
-  <section class="hero rounded-3xl p-5 mb-5">
+  <section class="hero rounded-3xl p-5 lg:p-7 mb-5">
     <div class="flex items-center justify-between"><p class="text-[11px] uppercase tracking-[.14em] text-gray-400 font-medium">Balans disponib</p>
       <button id="bal-eye" type="button" onclick="toggleBal()" class="relative z-10 text-gray-400 hover:text-gray-200 px-2 py-1" aria-label="Show or hide balance"><i class="fa-solid fa-eye-slash"></i></button></div>
     <p class="mt-1 text-[2rem] leading-none font-bold gold-text"><span id="bal">0.00</span> <span class="text-base font-semibold">HTG</span></p>
@@ -153,9 +155,10 @@ body{font-family:'Inter',-apple-system,Roboto,Arial,sans-serif;background:#090a0
     <button class="act lock flex flex-col items-center gap-1.5" onclick="openSwap()"><span class="aico"><i class="fa-solid fa-arrows-rotate"></i></span><span class="text-[11px] font-medium text-gray-300">Swap</span></button>
     <button class="act lock flex flex-col items-center gap-1.5" onclick="openTrf()"><span class="aico"><i class="fa-solid fa-paper-plane"></i></span><span class="text-[11px] font-medium text-gray-300">Transfè</span></button>
   </section>
+  </div>
 
   <!-- Istwa -->
-  <section id="history">
+  <section id="history" class="lg:col-span-7">
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-sm font-semibold">Istwa tranzaksyon</h2>
     </div>
@@ -164,10 +167,11 @@ body{font-family:'Inter',-apple-system,Roboto,Arial,sans-serif;background:#090a0
       <input id="search" oninput="renderHistory()" type="search" placeholder="Chèche pa metòd oswa montan" style="padding:.6rem 0;font-size:.8rem"></div>
     <div id="tx" class="panel rounded-2xl divide-y divide-white/5 overflow-hidden"></div>
   </section>
+  </div>
 </div>
 
 <!-- Navigasyon -->
-<nav class="nav fixed left-4 right-4 max-w-md mx-auto rounded-2xl grid grid-cols-4 z-40" style="bottom:calc(.75rem + env(safe-area-inset-bottom))">
+<nav class="nav fixed left-4 right-4 max-w-md lg:max-w-lg mx-auto rounded-2xl grid grid-cols-4 z-40" style="bottom:calc(.75rem + env(safe-area-inset-bottom))">
   <button id="n0" class="nv on" onclick="nav(0)"><i class="fa-solid fa-house"></i>Akèy</button>
   <button id="n1" class="nv" onclick="nav(1)"><i class="fa-solid fa-clock-rotate-left"></i>Istwa</button>
   <button id="n3" class="nv" onclick="nav(3)"><i class="fa-solid fa-credit-card"></i>Kat</button>
