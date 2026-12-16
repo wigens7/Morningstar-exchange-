@@ -149,6 +149,21 @@ function createCardOrders(options) {
       storage().prepare('UPDATE card_orders SET public_card=? WHERE id=?').run(JSON.stringify({ ...snap, status: 'terminated' }), op.id);
     } catch { /* hidden in this response regardless */ }
   }
+  // Ask the provider about READY cards not yet known to be terminated and hide any that are. Batches of 8.
+  async function sweepTerminated(userId) {
+    if (!provider.configured) return;
+    const ops = (userId
+      ? storage().prepare("SELECT * FROM card_orders WHERE user_id=? AND state='READY' AND card_id IS NOT NULL").all(userId)
+      : storage().prepare("SELECT * FROM card_orders WHERE state='READY' AND card_id IS NOT NULL").all()).filter((o) => !isTerminated(o));
+    for (let i = 0; i < ops.length; i += 8) {
+      await Promise.all(ops.slice(i, i + 8).map(async (op) => {
+        try {
+          const d = await provider.details(op.card_id);
+          if (d?.ok && String(d.card.status || '').toLowerCase() === 'terminated') markTerminated(op);
+        } catch { /* unreachable provider: keep snapshot */ }
+      }));
+    }
+  }
   function current(userId) {
     const user = getUser(userId);
     let approved = false, priceConfigured = false, feeUSD = null;
@@ -526,7 +541,7 @@ function createCardOrders(options) {
     const q = quote(userId, fundingUSD(settings));
     return create(userId, { quoteId: q.id, requestKey: crypto.randomUUID(), consent: true, acceptedTotalUSD: q.totalUSD });
   }
-  return { quote, create, createNow, current, myCard, topUp, reconcile, retry, release, releaseAwaiting, prepare, adoptCard, autoComplete, recover, reveal,
+  return { sweepTerminated, quote, create, createNow, current, myCard, topUp, reconcile, retry, release, releaseAwaiting, prepare, adoptCard, autoComplete, recover, reveal,
     adminList(actor, userId) {
       admin(actor);
       if (typeof userId !== 'string' || userId.length > 128) throw error('CARD_INVALID_REQUEST', 400);
@@ -535,6 +550,7 @@ function createCardOrders(options) {
     // Admin 360: each order plus, when a provider card exists, its live status/balance/last four read from ZiiroPay
     // (falls back to the snapshot saved at creation). Never returns the card number, CVV or provider URLs.
     async adminCards(actor, userId) {
+      admin(actor); await sweepTerminated(userId);
       const orders = this.adminList(actor, userId).orders.filter((o) => String(o.card?.status || '').toLowerCase() !== 'terminated');
       const rows = storage().prepare('SELECT id,card_id,candidate_id,provider_reference,customer_id FROM card_orders WHERE user_id=?').all(userId);
       const byId = new Map(rows.map((r) => [r.id, r]));
@@ -557,8 +573,9 @@ function createCardOrders(options) {
       }));
       return { orders: out.filter(Boolean) };
     },
-    adminHolders(actor) {
+    async adminHolders(actor) {
       admin(actor);
+      await sweepTerminated();
       return { holders: storage().prepare("SELECT * FROM card_orders WHERE state!='FAILED' ORDER BY created_at DESC LIMIT 1000").all().filter((op) => !isTerminated(op)).map((op) => {
         const u = getUser(op.user_id), v = view(op);
         return { userId: op.user_id, uid: u?.uid ?? null, name: u?.name ?? null, email: u?.email ?? null,
@@ -593,7 +610,7 @@ function mountCardOrders(app, { service, auth, adminOnly, pinGuard, rateLimit, p
     res.sendFile(pageFile);
   });
   app.get('/virtual-card.js', (req, res) => res.sendFile(scriptFile));
-  app.get('/api/virtual-cards/orders', privateHeaders, auth, handler(async (req) => { await service.prepare(req.user.id); return service.current(req.user.id); }));
+  app.get('/api/virtual-cards/orders', privateHeaders, auth, handler(async (req) => { await service.prepare(req.user.id); await service.sweepTerminated(req.user.id); return service.current(req.user.id); }));
   app.get('/api/virtual-cards/orders/card', privateHeaders, auth, handler((req) => service.myCard(req.user.id)));
   app.post('/api/virtual-cards/topup', privateHeaders, auth, ajax, rateLimit(10, 15 * 60 * 1000),
     strict(['amountUSD', 'requestKey']), handler((req) => service.topUp(req.user.id, req.body)));

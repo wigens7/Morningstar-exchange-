@@ -401,7 +401,7 @@ test('autoComplete finishes an AWAITING_FUNDS order once the provider has funds,
     async details() { return { ok: true, card: structuredClone(f.card) }; } } });
   try {
     assert.equal((await f.service.create('customer', f.request())).code, 'PROVIDER_FUNDS');
-    assert.equal(f.service.adminHolders(admin).holders[0].state, 'PENDING');
+    assert.equal((await f.service.adminHolders(admin)).holders[0].state, 'PENDING');
     await f.service.autoComplete();                       // too soon: not re-sent within a minute
     assert.equal(creates, 1);
     funded = true;
