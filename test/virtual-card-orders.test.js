@@ -583,3 +583,24 @@ test('a terminated card is hidden and its leftover balance returns to the custom
     assert.equal(f.service.current('customer').orders.length, 0);
   } finally { f.close(); }
 });
+
+test('provider adapter reads deleted/ended and not-found cards as terminated, never as the active snapshot', async () => {
+  const mk = (resp) => createCardProvider({ apiKey: 'synthetic-not-a-key', mode: 'sandbox', fetchImpl: async () => resp() });
+  const base = { card_id: cardId, balance: '4.25' };
+  for (const st of ['deleted', 'cancelled', 'closed', 'Terminated']) {
+    const d = await mk(() => Response.json({ success: true, response: { card_detail: { ...base, card_status: st } } })).details(cardId);
+    assert.equal(d.ok, true); assert.equal(d.card.status, 'terminated'); assert.equal(d.card.balanceCents, 425);
+  }
+  const gone = await mk(() => Response.json({ success: false, message: 'Card not found' }, { status: 404 })).details(cardId);
+  assert.equal(gone.card.status, 'terminated'); assert.equal(gone.card.balanceCents, 0);
+  const down = await mk(() => Response.json({ success: false }, { status: 500 })).details(cardId);
+  assert.equal(down.ok, false);
+});
+
+test('provider card blanked to 0000 / 00/0000 / 000 is read as terminated', async () => {
+  const p = createCardProvider({ apiKey: 'synthetic-not-a-key', mode: 'sandbox', fetchImpl: async () => Response.json({ success: true,
+    response: { card_detail: { card_id: cardId, customer_id: cid, last4: '0000', expiry: '00/0000', card_number: '0000000000000000',
+      cvv: '000', balance: '0.00', card_status: 'active', card_type: 'virtual', card_brand: 'visa' } } }) });
+  const d = await p.details(cardId);
+  assert.equal(d.ok, true); assert.equal(d.card.status, 'terminated');
+});

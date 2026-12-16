@@ -68,7 +68,7 @@ function createCardProvider(options = {}) {
         return { ok: false, rejected: true, code: 'CARD_PROVIDER_REJECTED' };
       }
       if (!r.ok || body.success !== true) return { ok: false, code: 'CARD_PROVIDER_UNCERTAIN',
-        clientError: r.status >= 400 && r.status < 500 && body.success === false };
+        clientError: r.status >= 400 && r.status < 500 && body.success === false, httpStatus: r.status };
       return { ok: true, body };
     } catch {
       return { ok: false, code: 'CARD_PROVIDER_UNCERTAIN' };
@@ -77,8 +77,20 @@ function createCardProvider(options = {}) {
       if (reader) { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     }
   }
+  // A card ZiiroPay has ended or deleted can come back with a status outside the usual four, or with fields missing.
+  // It must still read as terminated, never fall through to the "active" snapshot saved at creation.
+  const ENDED = /^(?:terminated|deleted|removed|cancell?ed|closed|expired|destroyed|revoked|inactive)$/i;
   function detail(body, cardId, sensitive = false) {
-    const d = body?.response?.card_detail;
+    const d = body?.response?.card_detail ?? body?.data?.card_detail ?? body?.card_detail;
+    // ZiiroPay blanks a terminated card: last four 0000, expiry 00/0000, CVV 000. That is not a validation failure.
+    const blanked = d && typeof d === 'object' && (!d.card_id || d.card_id === cardId) && !sensitive &&
+      (ENDED.test(String(d.card_status ?? '').trim()) || d.last4 === '0000' || /^00\//.test(String(d.expiry ?? '')) ||
+       /^0+$/.test(String(d.card_number ?? '')));
+    if (blanked) {
+      const cents = typeof d.balance === 'string' ? usdToCents(d.balance) : null;
+      return { ok: true, card: { cardId, status: 'terminated', balanceCents: cents === null ? 0 : cents,
+        last4: null, expiry: null, brand: null, reference: null } };
+    }
     if (mode === 'live' && ([body?.mode, body?.response?.mode, d?.mode, d?.environment].some((v) =>
       ['sandbox', 'test'].includes(String(v).toLowerCase())) || body?.livemode === false || d?.livemode === false)) {
       return { ok: false, code: 'CARD_DETAILS_UNVERIFIED' };
@@ -152,6 +164,9 @@ function createCardProvider(options = {}) {
     async details(cardId, sensitive = false) {
       if (!validId(cardId)) return { ok: false, code: 'INVALID_CARD_ID' };
       const result = await request('fetch-nfccard-detail', 'GET', { card_id: cardId });
+      if (!result.ok && result.httpStatus === 404 && !sensitive) {   // ZiiroPay no longer knows this card
+        return { ok: true, card: { cardId, status: 'terminated', balanceCents: 0, last4: null, expiry: null, brand: null, reference: null } };
+      }
       return result.ok ? detail(result.body, cardId, sensitive) : { ok: false, code: 'CARD_DETAILS_UNVERIFIED' };
     }
   };
