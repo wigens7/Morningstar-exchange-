@@ -54,7 +54,36 @@ function createCardWallet(store) {
     }
     throw failure();
   }
+  // Credit money that is not tied to a prior hold (balance left on a terminated card). Idempotent per op.id:
+  // the ledger entry and the balance change are saved together, so a retry never pays twice.
+  async function credit(op) {
+    if (!op || typeof op.id !== 'string' || typeof op.user_id !== 'string' ||
+        !Number.isSafeInteger(op.total_cents) || op.total_cents <= 0 || op.total_cents > 199999998) throw failure();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await store.refreshUser(op.user_id);
+      const users = store.loadUsers(), user = users.find((u) => u.id === op.user_id);
+      if (!user) throw failure();
+      const prior = ledger(user, op);
+      if (prior?.state === 'CREDITED') return 'CREDITED';
+      if (prior) throw failure();
+      const have = Math.round(Number(user.usd || 0) * 100);
+      if (!Number.isSafeInteger(have) || have < 0 || !Number.isSafeInteger(have + op.total_cents)) throw failure();
+      user.usd = (have + op.total_cents) / 100;
+      user.cardPayments = { ...(user.cardPayments || {}), [op.id]: {
+        amountCents: op.total_cents, state: 'CREDITED', reservedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } };
+      try {
+        await store.saveUsers(users);
+        if (ledger(await store.refreshUser(op.user_id), op)?.state === 'CREDITED') return 'CREDITED';
+        throw failure();
+      } catch {
+        try { if (ledger(await store.refreshUser(op.user_id), op)?.state === 'CREDITED') return 'CREDITED'; } catch { throw failure(); }
+        if (attempt === 2) throw failure();
+      }
+    }
+    throw failure();
+  }
   return {
+    credit,
     reserve: (op, guard) => change(op, 'HELD', guard),
     settle: (op, guard) => change(op, 'SETTLED', guard),
     refund: (op, guard) => change(op, 'REFUNDED', guard)

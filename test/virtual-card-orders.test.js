@@ -401,7 +401,7 @@ test('autoComplete finishes an AWAITING_FUNDS order once the provider has funds,
     async details() { return { ok: true, card: structuredClone(f.card) }; } } });
   try {
     assert.equal((await f.service.create('customer', f.request())).code, 'PROVIDER_FUNDS');
-    assert.equal(f.service.adminHolders(admin).holders[0].state, 'PENDING');
+    assert.equal((await f.service.adminHolders(admin)).holders[0].state, 'PENDING');
     await f.service.autoComplete();                       // too soon: not re-sent within a minute
     assert.equal(creates, 1);
     funded = true;
@@ -409,7 +409,7 @@ test('autoComplete finishes an AWAITING_FUNDS order once the provider has funds,
     assert.equal(creates, 2);
     assert.equal(f.service.current('customer').orders[0].state, 'READY');
     assert.equal(f.store.getUser('customer').usd, 92);
-    const h = f.service.adminHolders(admin).holders;       // what the admin "Kliyan ak Kat" tab lists
+    const h = (await f.service.adminHolders(admin)).holders;       // what the admin "Kliyan ak Kat" tab lists
     assert.equal(h.length, 1); assert.equal(h[0].state, 'READY'); assert.equal(h[0].last4, '1111');
   } finally { f.close(); }
 });
@@ -567,4 +567,19 @@ test('add funds: an uncertain answer keeps the USD held, blocks a second top-up,
 test('add funds needs an existing active card', async () => {
   const f = await fixture();
   try { await rejects(f.service.topUp('customer', topupBody('10')), 'TOPUP_NO_CARD'); } finally { f.close(); }
+});
+
+test('a terminated card is hidden and its leftover balance returns to the customer USD balance exactly once', async () => {
+  const f = await fixture();
+  try {
+    await f.service.create('customer', f.request());
+    const before = f.store.getUser('customer').usd;
+    f.card.status = 'terminated'; f.card.balanceCents = 275;
+    await f.service.sweepTerminated('customer');
+    assert.equal(f.store.getUser('customer').usd, before + 2.75);
+    assert.deepEqual(await f.service.myCard('customer'), { hasCard: false }); await f.service.sweepTerminated('customer');
+    assert.equal(f.store.getUser('customer').usd, before + 2.75);
+    assert.equal((await f.service.adminHolders(admin)).holders.length, 0);
+    assert.equal(f.service.current('customer').orders.length, 0);
+  } finally { f.close(); }
 });
