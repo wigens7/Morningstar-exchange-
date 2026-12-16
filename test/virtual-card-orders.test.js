@@ -409,7 +409,7 @@ test('autoComplete finishes an AWAITING_FUNDS order once the provider has funds,
     assert.equal(creates, 2);
     assert.equal(f.service.current('customer').orders[0].state, 'READY');
     assert.equal(f.store.getUser('customer').usd, 92);
-    const h = f.service.adminHolders(admin).holders;       // what the admin "Kliyan ak Kat" tab lists
+    const h = (await f.service.adminHolders(admin)).holders;       // what the admin "Kliyan ak Kat" tab lists
     assert.equal(h.length, 1); assert.equal(h[0].state, 'READY'); assert.equal(h[0].last4, '1111');
   } finally { f.close(); }
 });
