@@ -143,11 +143,18 @@ function createCardOrders(options) {
   function isTerminated(op) {
     try { return String(JSON.parse(op.public_card || 'null')?.status || '').toLowerCase() === 'terminated'; } catch { return false; }
   }
-  function markTerminated(op) {
+  // Leftover card balance goes back to the customer's USD balance exactly once (ledger key 'term:<order id>').
+  // The card is hidden only after the credit is saved; if it fails, nothing is hidden and the next load retries.
+  async function settleTerminated(op, live) {
     try {
+      const cents = Number(live?.balanceCents);
+      if (Number.isSafeInteger(cents) && cents > 0)
+        await wallet.credit({ id: 'term:' + op.id, user_id: op.user_id, total_cents: cents });
       const snap = op.public_card ? JSON.parse(op.public_card) : {};
-      storage().prepare('UPDATE card_orders SET public_card=? WHERE id=?').run(JSON.stringify({ ...snap, status: 'terminated' }), op.id);
-    } catch { /* hidden in this response regardless */ }
+      storage().prepare('UPDATE card_orders SET public_card=? WHERE id=?').run(JSON.stringify({ ...snap, status: 'terminated',
+        balanceUSD: '0.00', returnedUSD: Number.isSafeInteger(cents) && cents > 0 ? (cents / 100).toFixed(2) : '0.00' }), op.id);
+      return true;
+    } catch { return false; }
   }
   // Ask the provider about READY cards not yet known to be terminated and hide any that are. Batches of 8.
   async function sweepTerminated(userId) {
@@ -159,7 +166,7 @@ function createCardOrders(options) {
       await Promise.all(ops.slice(i, i + 8).map(async (op) => {
         try {
           const d = await provider.details(op.card_id);
-          if (d?.ok && String(d.card.status || '').toLowerCase() === 'terminated') markTerminated(op);
+          if (d?.ok && String(d.card.status || '').toLowerCase() === 'terminated') await settleTerminated(op, d.card);
         } catch { /* unreachable provider: keep snapshot */ }
       }));
     }
@@ -465,7 +472,7 @@ function createCardOrders(options) {
     const [d, h] = provider.configured ? await Promise.all([
       provider.details(op.card_id).catch(() => null), provider.history(op.card_id).catch(() => null)]) : [null, null];
     const live = d?.ok ? d.card : null;
-    if (String(live?.status || '').toLowerCase() === 'terminated') { markTerminated(op); return { hasCard: false }; }
+    if (String(live?.status || '').toLowerCase() === 'terminated' && await settleTerminated(op, live)) return { hasCard: false };
     const topups = storage().prepare('SELECT * FROM card_topups WHERE user_id=? ORDER BY created_at DESC LIMIT 10').all(userId).map(topupView);
     return { hasCard: true, orderId: op.id, provider: 'ZiiroPay', live: Boolean(live), billingAddress: BILLING_ADDRESS,
       availableUSD: Number(getUser(userId)?.usd || 0).toFixed(2), topups,
@@ -560,8 +567,8 @@ function createCardOrders(options) {
         let live = null;
         try { const d = provider.configured ? await provider.details(id) : null; if (d?.ok) live = d.card; } catch { /* snapshot below */ }
         if (String(live?.status || '').toLowerCase() === 'terminated') {
-          const full = storage().prepare('SELECT * FROM card_orders WHERE id=?').get(o.id); if (full) markTerminated(full);
-          return null;
+          const full = storage().prepare('SELECT * FROM card_orders WHERE id=?').get(o.id);
+          if (full && await settleTerminated(full, live)) return null;
         }
         const snap = o.card;
         return { ...o, provider: 'ZiiroPay', providerCard: {

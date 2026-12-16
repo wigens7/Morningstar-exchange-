@@ -568,3 +568,18 @@ test('add funds needs an existing active card', async () => {
   const f = await fixture();
   try { await rejects(f.service.topUp('customer', topupBody('10')), 'TOPUP_NO_CARD'); } finally { f.close(); }
 });
+
+test('a terminated card is hidden and its leftover balance returns to the customer USD balance exactly once', async () => {
+  const f = await fixture();
+  try {
+    await f.service.create('customer', f.request());
+    const before = f.store.getUser('customer').usd;
+    f.card.status = 'terminated'; f.card.balanceCents = 275;
+    await f.service.sweepTerminated('customer');
+    assert.equal(f.store.getUser('customer').usd, before + 2.75);
+    assert.deepEqual(await f.service.myCard('customer'), { hasCard: false }); await f.service.sweepTerminated('customer');
+    assert.equal(f.store.getUser('customer').usd, before + 2.75);
+    assert.equal((await f.service.adminHolders(admin)).holders.length, 0);
+    assert.equal(f.service.current('customer').orders.length, 0);
+  } finally { f.close(); }
+});
