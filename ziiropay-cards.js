@@ -81,11 +81,15 @@ function createCardProvider(options = {}) {
   // It must still read as terminated, never fall through to the "active" snapshot saved at creation.
   const ENDED = /^(?:terminated|deleted|removed|cancell?ed|closed|expired|destroyed|revoked|inactive)$/i;
   function detail(body, cardId, sensitive = false) {
-    const d = body?.response?.card_detail;
-    if (d && d.card_id === cardId && ENDED.test(String(d.card_status ?? '').trim()) && !sensitive) {
+    const d = body?.response?.card_detail ?? body?.data?.card_detail ?? body?.card_detail;
+    // ZiiroPay blanks a terminated card: last four 0000, expiry 00/0000, CVV 000. That is not a validation failure.
+    const blanked = d && typeof d === 'object' && (!d.card_id || d.card_id === cardId) && !sensitive &&
+      (ENDED.test(String(d.card_status ?? '').trim()) || d.last4 === '0000' || /^00\//.test(String(d.expiry ?? '')) ||
+       /^0+$/.test(String(d.card_number ?? '')));
+    if (blanked) {
       const cents = typeof d.balance === 'string' ? usdToCents(d.balance) : null;
       return { ok: true, card: { cardId, status: 'terminated', balanceCents: cents === null ? 0 : cents,
-        last4: /^\d{4}$/.test(d.last4) ? d.last4 : null, expiry: null, brand: null, reference: null } };
+        last4: null, expiry: null, brand: null, reference: null } };
     }
     if (mode === 'live' && ([body?.mode, body?.response?.mode, d?.mode, d?.environment].some((v) =>
       ['sandbox', 'test'].includes(String(v).toLowerCase())) || body?.livemode === false || d?.livemode === false)) {
