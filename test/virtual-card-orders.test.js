@@ -596,3 +596,11 @@ test('provider adapter reads deleted/ended and not-found cards as terminated, ne
   const down = await mk(() => Response.json({ success: false }, { status: 500 })).details(cardId);
   assert.equal(down.ok, false);
 });
+
+test('provider card blanked to 0000 / 00/0000 / 000 is read as terminated', async () => {
+  const p = createCardProvider({ apiKey: 'synthetic-not-a-key', mode: 'sandbox', fetchImpl: async () => Response.json({ success: true,
+    response: { card_detail: { card_id: cardId, customer_id: cid, last4: '0000', expiry: '00/0000', card_number: '0000000000000000',
+      cvv: '000', balance: '0.00', card_status: 'active', card_type: 'virtual', card_brand: 'visa' } } }) });
+  const d = await p.details(cardId);
+  assert.equal(d.ok, true); assert.equal(d.card.status, 'terminated');
+});
