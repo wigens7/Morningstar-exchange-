@@ -63,8 +63,9 @@ function createCardOrders(options) {
         state TEXT NOT NULL,created_at INTEGER NOT NULL,attempt_started_at INTEGER,
         candidate_id TEXT,card_id TEXT UNIQUE,provider_reference TEXT UNIQUE,public_card TEXT,code TEXT,notice_done INTEGER NOT NULL DEFAULT 0,
         UNIQUE(user_id,request_key));
-      CREATE UNIQUE INDEX IF NOT EXISTS one_open_card_per_user ON card_orders(user_id) WHERE state!='FAILED';
-      CREATE UNIQUE INDEX IF NOT EXISTS one_open_card_per_cardholder ON card_orders(customer_id) WHERE state!='FAILED';
+      DROP INDEX IF EXISTS one_open_card_per_user; DROP INDEX IF EXISTS one_open_card_per_cardholder;
+      CREATE UNIQUE INDEX IF NOT EXISTS one_open_card_per_user_v2 ON card_orders(user_id) WHERE state NOT IN ('FAILED','CLOSED');
+      CREATE UNIQUE INDEX IF NOT EXISTS one_open_card_per_cardholder_v2 ON card_orders(customer_id) WHERE state NOT IN ('FAILED','CLOSED');
       CREATE TABLE IF NOT EXISTS card_topups(
         id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_key TEXT NOT NULL,card_id TEXT NOT NULL,
         amount_cents INTEGER NOT NULL,balance_before_cents INTEGER NOT NULL,state TEXT NOT NULL,
@@ -72,6 +73,8 @@ function createCardOrders(options) {
       CREATE UNIQUE INDEX IF NOT EXISTS one_open_topup_per_user ON card_topups(user_id) WHERE state IN ('HELD','REVIEW');
       CREATE TABLE IF NOT EXISTS card_order_audit(
         id INTEGER PRIMARY KEY,order_id TEXT NOT NULL,actor_id TEXT NOT NULL,action TEXT NOT NULL,at INTEGER NOT NULL);`);
+    // Cards already hidden as terminated no longer count as the customer's open card, so a new one can be ordered.
+    db.exec(`UPDATE card_orders SET state='CLOSED' WHERE state='READY' AND public_card LIKE '%"status":"terminated"%'`);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('card_topups') WHERE name='fee_cents'").get()) {
       db.exec('ALTER TABLE card_topups ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0');
     }
@@ -151,7 +154,7 @@ function createCardOrders(options) {
       if (Number.isSafeInteger(cents) && cents > 0)
         await wallet.credit({ id: 'term:' + op.id, user_id: op.user_id, total_cents: cents });
       const snap = op.public_card ? JSON.parse(op.public_card) : {};
-      storage().prepare('UPDATE card_orders SET public_card=? WHERE id=?').run(JSON.stringify({ ...snap, status: 'terminated',
+      storage().prepare("UPDATE card_orders SET state='CLOSED',public_card=? WHERE id=?").run(JSON.stringify({ ...snap, status: 'terminated',
         balanceUSD: '0.00', returnedUSD: Number.isSafeInteger(cents) && cents > 0 ? (cents / 100).toFixed(2) : '0.00' }), op.id);
       return true;
     } catch { return false; }
@@ -180,7 +183,7 @@ function createCardOrders(options) {
       priceConfigured = Number.isSafeInteger(c); if (priceConfigured) feeUSD = (c / 100).toFixed(2);
     } catch {}
     const ops = storage().prepare('SELECT * FROM card_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 10').all(userId)
-      .filter((o) => !isTerminated(o));
+      .filter((o) => o.state !== 'CLOSED' && !isTerminated(o));
     return { enabled: Boolean(enabled && provider.configured && kycProvider.configured),
       creationPriceConfigured: priceConfigured, creationFeeUSD: feeUSD, initialFundingUSD: priceConfigured ? fundingUSD(settings) : '0.00', cardholderApproved: approved,
       availableUSD: (Number(user?.usd || 0)).toFixed(2), orders: ops.map(view) };
@@ -272,7 +275,7 @@ function createCardOrders(options) {
         usdToCents(input.acceptedTotalUSD) === null) throw error('CARD_INVALID_REQUEST', 400);
     const prior = storage().prepare('SELECT * FROM card_orders WHERE user_id=? AND request_key=?').get(userId, input.requestKey);
     if (prior) return view(prior);
-    const active = storage().prepare("SELECT * FROM card_orders WHERE user_id=? AND state!='FAILED'").get(userId);
+    const active = storage().prepare("SELECT * FROM card_orders WHERE user_id=? AND state NOT IN ('FAILED','CLOSED')").get(userId);
     if (active) return view(active);
     const q = storage().prepare('SELECT * FROM card_quotes WHERE id=? AND user_id=?').get(input.quoteId, userId);
     const price = settings.read();
@@ -365,7 +368,7 @@ function createCardOrders(options) {
   // refunded by an admin; orders with a verified provider card id are skipped (same rule as release()).
   async function releaseAwaiting(actor) {
     admin(actor);
-    const ops = storage().prepare("SELECT * FROM card_orders WHERE state NOT IN ('READY','FAILED')").all();
+    const ops = storage().prepare("SELECT * FROM card_orders WHERE state NOT IN ('READY','FAILED','CLOSED')").all();
     const out = { refunded: 0, skipped: 0, failed: 0 };
     for (const op of ops) {
       // Same rule as the single refund: an order with a verified provider card id is never refunded.
@@ -421,7 +424,7 @@ function createCardOrders(options) {
     const customerId = result?.ok ? result.card?.customerId : null;
     if (!validId(customerId)) { console.error('[card-webhook] details unavailable code=' + (result?.code || 'unknown')); return { adopted: false }; }
     const ops = storage().prepare(`SELECT * FROM card_orders WHERE customer_id=? AND card_id IS NULL
-      AND state NOT IN ('READY','FAILED') AND attempt_started_at IS NOT NULL`).all(customerId);
+      AND state NOT IN ('READY','FAILED','CLOSED') AND attempt_started_at IS NOT NULL`).all(customerId);
     if (ops.length !== 1) { console.error('[card-webhook] orders_matching=' + ops.length); return { adopted: false }; }
     const op = ops[0];
     if (activeJobs.has(op.id) || (op.candidate_id && op.candidate_id !== cardId)) return { adopted: false };
@@ -441,7 +444,7 @@ function createCardOrders(options) {
     if (recovering || (!db && !fs.existsSync(path.join(dataDir, 'virtual-card-orders.sqlite')))) return;
     recovering = true;
     try {
-      for (const op of storage().prepare("SELECT * FROM card_orders WHERE state NOT IN ('READY','FAILED','AWAITING_FUNDS') LIMIT 25").all()) {
+      for (const op of storage().prepare("SELECT * FROM card_orders WHERE state NOT IN ('READY','FAILED','CLOSED','AWAITING_FUNDS') LIMIT 25").all()) {
         if (activeJobs.has(op.id)) continue;
         activeJobs.set(op.id, true);
         try {
@@ -552,7 +555,7 @@ function createCardOrders(options) {
     adminList(actor, userId) {
       admin(actor);
       if (typeof userId !== 'string' || userId.length > 128) throw error('CARD_INVALID_REQUEST', 400);
-      return { orders: storage().prepare('SELECT * FROM card_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 10').all(userId).map(view) };
+      return { orders: storage().prepare('SELECT * FROM card_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 10').all(userId).filter((o) => o.state !== 'CLOSED').map(view) };
     },
     // Admin 360: each order plus, when a provider card exists, its live status/balance/last four read from ZiiroPay
     // (falls back to the snapshot saved at creation). Never returns the card number, CVV or provider URLs.
@@ -583,7 +586,7 @@ function createCardOrders(options) {
     async adminHolders(actor) {
       admin(actor);
       await sweepTerminated();
-      return { holders: storage().prepare("SELECT * FROM card_orders WHERE state!='FAILED' ORDER BY created_at DESC LIMIT 1000").all().filter((op) => !isTerminated(op)).map((op) => {
+      return { holders: storage().prepare("SELECT * FROM card_orders WHERE state NOT IN ('FAILED','CLOSED') ORDER BY created_at DESC LIMIT 1000").all().filter((op) => !isTerminated(op)).map((op) => {
         const u = getUser(op.user_id), v = view(op);
         return { userId: op.user_id, uid: u?.uid ?? null, name: u?.name ?? null, email: u?.email ?? null,
           state: v.state, createdAt: v.createdAt, last4: v.card?.last4 ?? null, brand: v.card?.brand ?? null };

@@ -604,3 +604,17 @@ test('provider card blanked to 0000 / 00/0000 / 000 is read as terminated', asyn
   const d = await p.details(cardId);
   assert.equal(d.ok, true); assert.equal(d.card.status, 'terminated');
 });
+
+test('after a card is terminated the customer can order a new one', async () => {
+  const f = await fixture();
+  try {
+    await f.service.create('customer', f.request());
+    f.card.status = 'terminated'; f.card.balanceCents = 0;
+    await f.service.sweepTerminated('customer');
+    assert.equal(f.service.current('customer').orders.length, 0);
+    f.card.status = 'active'; f.card.balanceCents = 300;
+    const again = await f.service.create('customer', f.request());
+    assert.notEqual(again.state, 'FAILED');
+    assert.equal(f.service.current('customer').orders.length, 1);
+  } finally { f.close(); }
+});
